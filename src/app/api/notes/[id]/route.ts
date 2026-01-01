@@ -1,7 +1,11 @@
-import { NextResponse } from "next/server";
+import { NextResponse, type NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
+
+type Ctx = {
+  params: Promise<{ id: string }>;
+};
 
 function parseTags(input: unknown): string[] {
   if (!Array.isArray(input)) return [];
@@ -11,23 +15,29 @@ function parseTags(input: unknown): string[] {
     .filter(Boolean);
 }
 
-
 async function getId(ctx: Ctx): Promise<string> {
-  const p = await ctx.params;
-  const id = (p as any)?.id;
-  if (!id || typeof id !== "string") {
-    throw new Error("Invalid params.id");
-  }
+  const { id } = await ctx.params;
+  if (!id || typeof id !== "string") throw new Error("Invalid params.id");
   return id;
 }
 
-export async function GET(_req: Request, ctx: Ctx) {
+/**
+ * GET /api/notes/:id
+ */
+export async function GET(_req: NextRequest, ctx: Ctx) {
+  const session = await getServerSession(authOptions);
+  const userId = (session?.user as any)?.id;
+  if (!userId) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
   const id = await getId(ctx);
 
-  const note = await prisma.note.findUnique({
-    where: { id },
+  const note = await prisma.note.findFirst({
+    where: { id, userId }, // ← 自分のノートだけ
     include: { tags: { include: { tag: true } } },
   });
+
   if (!note) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
   return NextResponse.json({
@@ -42,24 +52,17 @@ export async function GET(_req: Request, ctx: Ctx) {
   });
 }
 
-
-
-type Ctx = {
-  params: { id: string };
-};
-
 /**
  * PATCH /api/notes/:id
- * ノート更新（title / body / pinned / archived / tags）
  */
-export async function PATCH(req: Request, ctx: Ctx) {
+export async function PATCH(req: NextRequest, ctx: Ctx) {
   const session = await getServerSession(authOptions);
   const userId = (session?.user as any)?.id;
   if (!userId) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const id = ctx.params.id;
+  const id = await getId(ctx);
   const json = await req.json();
 
   const data: any = {};
@@ -68,10 +71,7 @@ export async function PATCH(req: Request, ctx: Ctx) {
   if (typeof json.pinned === "boolean") data.pinned = json.pinned;
   if (typeof json.archived === "boolean") data.archived = json.archived;
 
-  const tags: string[] | null =
-    json.tags !== undefined && Array.isArray(json.tags)
-      ? json.tags
-      : null;
+  const tags = json.tags !== undefined ? parseTags(json.tags) : null;
 
   const updated = await prisma.note.update({
     where: { id, userId }, // ← 他人のノートを更新できない
@@ -110,20 +110,20 @@ export async function PATCH(req: Request, ctx: Ctx) {
 
 /**
  * DELETE /api/notes/:id
- * ノート完全削除（Danger zone）
  */
-export async function DELETE(_req: Request, ctx: Ctx) {
+export async function DELETE(_req: NextRequest, ctx: Ctx) {
   const session = await getServerSession(authOptions);
   const userId = (session?.user as any)?.id;
   if (!userId) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const id = ctx.params.id;
+  const id = await getId(ctx);
 
   await prisma.note.delete({
-    where: { id, userId }, // ← 自分のノートだけ削除可能
+    where: { id, userId },
   });
 
   return NextResponse.json({ ok: true });
 }
+
